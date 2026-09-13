@@ -1,5 +1,5 @@
 name: "HA LLM Snapshot Exporter"
-version: "0.3.0"
+version: "0.3.3"
 slug: "ha_llm_snapshot"
 description: >-
   Creates a portable, privacy-filtered Home Assistant snapshot for analysis

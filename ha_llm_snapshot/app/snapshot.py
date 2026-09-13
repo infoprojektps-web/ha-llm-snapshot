@@ -21,7 +21,9 @@ SENSITIVE_KEY = re.compile(
     re.IGNORECASE,
 )
 LOCATION_KEY = re.compile(r"(?:latitude|longitude|gps|location)", re.IGNORECASE)
-URL_CREDENTIALS = re.compile(r"(https?://)[^/@\s:]+:[^/@\s]+@", re.IGNORECASE)
+URL_CREDENTIALS = re.compile(
+    r"([a-z][a-z0-9+.-]*://)[^/@\s:]+:[^/@\s]+@", re.IGNORECASE
+)
 BEARER_TOKEN = re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE)
 URL_SECRET_PARAMETER = re.compile(
     r"([?&](?:token|api[_-]?key|key|auth|access[_-]?token|signature|sig)=)"
@@ -32,7 +34,8 @@ JWT_TOKEN = re.compile(
     r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b"
 )
 STORAGE_SENSITIVE_KEY = re.compile(
-    r"(?:^|[\s_-])(?:pin|psk|passphrase|encryption[\s_-]?key|"
+    r"(?:^|[\s_-])(?:pin|psk|passphrase|scnt|dsid|"
+    r"trusted[\s_-]?phone[\s_-]?data|encryption[\s_-]?key|"
     r"registration[\s_-]?code)(?:$|[\s_-])",
     re.IGNORECASE,
 )
@@ -52,6 +55,20 @@ INCLUDE_DIRECTIVE = re.compile(
 )
 
 LOCATION_DOMAINS = {"person", "device_tracker", "zone", "geo_location"}
+CONFIG_SCAN_EXCLUDED_DIRS = {
+    ".storage",
+    "__pycache__",
+    "backups",
+    "backup",
+    "custom_components",
+    "deps",
+    "media",
+    "node_modules",
+    "share",
+    "ssl",
+    "tts",
+    "www",
+}
 SAFE_ENTITY_REGISTRY_FIELDS = {
     "entity_id",
     "platform",
@@ -363,7 +380,29 @@ def build_references(
     possible_missing: dict[str, list[dict[str, Any]]] = defaultdict(list)
     known_domains = {item.split(".", 1)[0] for item in known_entities}
 
+    noisy_storage_sources = (
+        "storage/hacs.",
+        "storage/trace.saved_traces",
+        "storage/core.entity_registry",
+        "storage/core.device_registry",
+        "storage/core.restore_state",
+    )
+    missing_reference_sources = (
+        "config/",
+        "lovelace/",
+        "storage/lovelace",
+        "storage/energy",
+        "storage/person",
+        "storage/input_",
+        "storage/timer",
+        "storage/zone",
+        "storage/homeassistant.exposed_entities",
+    )
+
     for filename, text in sorted(exported_text.items()):
+        if filename.startswith(noisy_storage_sources):
+            continue
+        report_missing = filename.startswith(missing_reference_sources)
         for line_number, line in enumerate(text.splitlines(), 1):
             for token in sorted(set(ENTITY_ID.findall(line))):
                 location = {"file": filename, "line": line_number}
@@ -373,7 +412,7 @@ def build_references(
                     service_refs[token].append(location)
                 elif token in known_entities:
                     entity_refs[token].append(location)
-                elif token.split(".", 1)[0] in known_domains:
+                elif report_missing and token.split(".", 1)[0] in known_domains:
                     possible_missing[token].append(location)
 
     return {
@@ -711,6 +750,7 @@ class SnapshotBuilder:
         self.core_api_url = core_api_url.rstrip("/")
         self.warnings: list[str] = []
         self.diagnostic_notes: list[str] = []
+        self.config_export_report: dict[str, Any] = {}
 
     async def _collect(self) -> dict[str, Any]:
         if not self.token:
@@ -938,41 +978,68 @@ class SnapshotBuilder:
         return result
 
     def _selected_config_files(self) -> list[Path]:
+        """Discover every user YAML file, including newly created directories."""
+        if not self.config_root.is_dir():
+            self.warnings.append("Home Assistant configuration directory is absent.")
+            self.config_export_report = {
+                "scan_mode": "recursive_yaml",
+                "config_root_available": False,
+                "selected_files": [],
+                "include_targets": [],
+            }
+            return []
+
         files: list[Path] = []
-        for name in (
-            "configuration.yaml",
-            "automations.yaml",
-            "scripts.yaml",
-            "scenes.yaml",
-            "groups.yaml",
-            "customize.yaml",
-            "templates.yaml",
-            "ui-lovelace.yaml",
-        ):
-            path = self.config_root / name
-            if path.is_file():
-                files.append(path)
-
-        roots: list[Path] = []
-        if self.options.get("include_packages", True):
-            roots.append(self.config_root / "packages")
-        if self.options.get("include_dashboards", True):
-            roots.extend(
-                [self.config_root / "dashboards", self.config_root / "lovelace"]
-            )
-        roots.extend([self.config_root / "blueprints", self.config_root / "themes"])
-        for root in roots:
-            if root.is_dir():
-                files.extend(path for path in root.rglob("*.yaml") if path.is_file())
-                files.extend(path for path in root.rglob("*.yml") if path.is_file())
-
-        # Follow Home Assistant's explicit !include directives without crawling
-        # unrelated directories such as .storage, databases, media, or logs.
-        queue = list(files)
-        seen = set(files)
+        excluded_directories: list[str] = []
         config_root = self.config_root.resolve()
-        while queue:
-            source = queue.pop()
+        for current_name, directory_names, file_names in os.walk(config_root):
+            current = Path(current_name)
+            relative_directory = current.relative_to(config_root)
+
+            allowed_directories: list[str] = []
+            for directory_name in sorted(directory_names):
+                candidate = current / directory_name
+                top_level = (
+                    directory_name
+                    if relative_directory == Path(".")
+                    else relative_directory.parts[0]
+                )
+                excluded = (
+                    directory_name.startswith(".")
+                    or directory_name in CONFIG_SCAN_EXCLUDED_DIRS
+                    or candidate.is_symlink()
+                    or (
+                        top_level == "packages"
+                        and not self.options.get("include_packages", True)
+                    )
+                    or (
+                        top_level in {"dashboards", "lovelace"}
+                        and not self.options.get("include_dashboards", True)
+                    )
+                )
+                if excluded:
+                    excluded_directories.append(
+                        candidate.relative_to(config_root).as_posix()
+                    )
+                else:
+                    allowed_directories.append(directory_name)
+            directory_names[:] = allowed_directories
+
+            for file_name in sorted(file_names):
+                source = current / file_name
+                relative = source.relative_to(config_root)
+                if (
+                    source.is_symlink()
+                    or source.suffix.lower() not in {".yaml", ".yml"}
+                    or "secret" in relative.name.lower()
+                    or any(part.startswith(".") for part in relative.parts)
+                ):
+                    continue
+                files.append(source)
+
+        files = sorted(set(files))
+        include_targets: list[dict[str, Any]] = []
+        for source in files:
             try:
                 text = source.read_text(encoding="utf-8", errors="replace")
             except OSError:
@@ -981,32 +1048,33 @@ class SnapshotBuilder:
                 candidate = (self.config_root / relative_name).resolve()
                 try:
                     candidate.relative_to(config_root)
+                    inside_config = True
                 except ValueError:
-                    self.warnings.append(
-                        f"Skipped include outside Home Assistant config: {relative_name}"
-                    )
-                    continue
-                discovered: list[Path] = []
-                if candidate.is_file() and candidate.suffix.lower() in {".yaml", ".yml"}:
-                    discovered.append(candidate)
-                elif candidate.is_dir():
-                    discovered.extend(candidate.rglob("*.yaml"))
-                    discovered.extend(candidate.rglob("*.yml"))
-                for path in discovered:
-                    relative = path.relative_to(config_root)
-                    if (
-                        path.is_file()
-                        and "secret" not in relative.name.lower()
-                        and not any(part.startswith(".") for part in relative.parts)
-                        and path not in seen
-                    ):
-                        seen.add(path)
-                        files.append(path)
-                        queue.append(path)
-        return sorted(set(files))
+                    inside_config = False
+                include_targets.append(
+                    {
+                        "declared_in": source.relative_to(config_root).as_posix(),
+                        "target": relative_name,
+                        "inside_config": inside_config,
+                        "exists": inside_config and candidate.exists(),
+                    }
+                )
+
+        self.config_export_report = {
+            "scan_mode": "recursive_yaml",
+            "config_root_available": True,
+            "selected_files": [
+                path.relative_to(config_root).as_posix() for path in files
+            ],
+            "selected_count": len(files),
+            "excluded_directories": sorted(set(excluded_directories)),
+            "include_targets": include_targets,
+        }
+        return files
 
     def _export_config(self, destination: Path) -> dict[str, str]:
         exported: dict[str, str] = {}
+        skipped: list[dict[str, str]] = []
         for source in self._selected_config_files():
             relative = source.relative_to(self.config_root)
             if "secret" in relative.name.lower() or any(
@@ -1015,6 +1083,9 @@ class SnapshotBuilder:
                 continue
             if source.stat().st_size > 5_000_000:
                 self.warnings.append(f"Skipped oversized config file: {relative}")
+                skipped.append(
+                    {"file": relative.as_posix(), "reason": "larger than 5 MB"}
+                )
                 continue
             text = source.read_text(encoding="utf-8", errors="replace")
             sanitized = sanitize_yaml(
@@ -1026,6 +1097,9 @@ class SnapshotBuilder:
             output_path.parent.mkdir(parents=True, exist_ok=True)
             output_path.write_text(sanitized, encoding="utf-8", newline="\n")
             exported[output_name.as_posix()] = sanitized
+        self.config_export_report["exported_files"] = sorted(exported)
+        self.config_export_report["exported_count"] = len(exported)
+        self.config_export_report["skipped_files"] = skipped
         return exported
 
     def _export_lovelace(
@@ -1092,6 +1166,7 @@ class SnapshotBuilder:
 
         exported: dict[str, str] = {}
         index: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
         resolved_root = source_root.resolve()
         for source in sorted(source_root.rglob("*")):
             if not source.is_file() or source.is_symlink():
@@ -1110,8 +1185,12 @@ class SnapshotBuilder:
             try:
                 value = json.loads(source.read_text(encoding="utf-8"))
             except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-                self.warnings.append(
-                    f"Skipped non-JSON or unreadable .storage file {relative}: {exc}"
+                reason = f"Not valid readable JSON: {exc}"
+                skipped.append(
+                    {"source": f".storage/{relative.as_posix()}", "reason": reason}
+                )
+                self.diagnostic_notes.append(
+                    f"Skipped .storage file {relative}: {reason}"
                 )
                 continue
 
@@ -1137,6 +1216,7 @@ class SnapshotBuilder:
             index_path,
             {
                 "files": index,
+                "skipped_files": skipped,
                 "notice": (
                     "Every file was parsed as JSON and recursively filtered. "
                     "No raw .storage file was copied."
@@ -1180,6 +1260,7 @@ class SnapshotBuilder:
             root.mkdir(parents=True)
 
             config_text = self._export_config(root)
+            json_dump(root / "config-export-report.json", self.config_export_report)
             lovelace_text = self._export_lovelace(root, collected)
             storage_text = self._export_storage(root)
             exported_text = {**config_text, **lovelace_text, **storage_text}
@@ -1296,7 +1377,7 @@ class SnapshotBuilder:
             json_dump(root / "system.json", safe_system)
             snapshot_info = {
                 "schema_version": 3,
-                "exporter_version": "0.3.0",
+                "exporter_version": "0.3.3",
                 "created_at": timestamp.isoformat(),
                 "privacy_filter": {
                     "locations_redacted": redact_locations,
@@ -1316,6 +1397,16 @@ class SnapshotBuilder:
                     "devices": len(_list_result(collected.get("devices"), "devices")),
                     "services": len(known_services),
                     "config_files": len(config_text),
+                    "package_files": len(
+                        [name for name in config_text if name.startswith("config/packages/")]
+                    ),
+                    "config_directories": len(
+                        {
+                            str(Path(name).parent)
+                            for name in config_text
+                            if Path(name).parent != Path("config")
+                        }
+                    ),
                     "lovelace_files": len(lovelace_text),
                     "storage_files": len(
                         [name for name in storage_text if name != "storage/index.json"]
@@ -1389,16 +1480,18 @@ present in the supplied files.
 
 1. Read `HEALTH_REPORT.md` and `health-report.json` for prioritized findings.
 2. Read `snapshot-info.json` and `diagnostics.json` for export completeness.
-3. Use `additional-diagnostics.json` for filtered repairs, logs, and targeted
+3. Read `config-export-report.json` to verify which YAML files and newly
+   created configuration directories were discovered and exported.
+4. Use `additional-diagnostics.json` for filtered repairs, logs, and targeted
    integration or device diagnostics. Some sections are present only when a
    problem triggered deeper collection.
-4. Use `entities_all.jsonl` as the authoritative entity inventory.
-5. Use `references.json` to locate cross-file dependencies.
-6. Inspect `lovelace/` for every dashboard fetched through Home Assistant's API.
-7. When present, use filtered `storage/` data for registries and UI-managed
+5. Use `entities_all.jsonl` as the authoritative entity inventory.
+6. Use `references.json` to locate cross-file dependencies.
+7. Inspect `lovelace/` for every dashboard fetched through Home Assistant's API.
+8. When present, use filtered `storage/` data for registries and UI-managed
    configuration. It is not a raw copy of `.storage`.
-8. Inspect relevant files under `config/` before suggesting changes.
-9. Use `services.json` to validate action names such as `notify.mobile_app_*`.
+9. Inspect relevant files under `config/` before suggesting changes.
+10. Use `services.json` to validate action names such as `notify.mobile_app_*`.
 
 Report configuration errors, missing references, conflicting writers, unsafe
 failure modes, unavailable entities, duplicated logic, and opportunities to

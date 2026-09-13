@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.3.3
+
+- Recursively discover every YAML/YML file in the Home Assistant configuration,
+  including files placed in newly created user directories.
+- Continue excluding secrets, hidden folders, databases, media, custom component
+  source trees, and other technical directories.
+- Add `config-export-report.json` with every discovered/exported file, excluded
+  directory, and resolved `!include` target.
+- Add package-file and configuration-directory counts to `snapshot-info.json`.
+
+## 0.3.2
+
+- Redact credentials embedded in URLs for every URI scheme, including camera
+  streams such as `rtsp://user:password@host`, not only HTTP and HTTPS.
+
+## 0.3.1
+
+- Redact iCloud authentication-session fields such as `scnt`, `dsid`, and
+  trusted-phone data found during validation against a real snapshot.
+- Record expected non-JSON `.storage` files as skipped items instead of marking
+  the complete JSON export as partial.
+- Exclude registry history, saved traces, and HACS catalogue metadata from the
+  dependency index to prevent false "missing entity" findings.
+
 ## 0.3.0
 
 - Export every Lovelace dashboard through Home Assistant's read-only WebSocket

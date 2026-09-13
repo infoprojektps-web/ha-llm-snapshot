@@ -17,7 +17,8 @@ Archiwa są również dostępne w `/share/ha-llm-snapshots/`.
 - encje istniejące tylko w bieżącym stanie oraz przefiltrowane stany;
 - urządzenia, obszary, piętra, etykiety i bezpieczne podsumowania integracji;
 - dostępne akcje/usługi Home Assistant;
-- oczyszczone automatyzacje, skrypty, sceny i pakiety;
+- wszystkie oczyszczone pliki YAML/YML z konfiguracji, również z nowych
+  katalogów utworzonych przez użytkownika;
 - wszystkie pulpity Lovelace pobrane przez API, również utworzone w edytorze
   graficznym i zapisane w pamięci Home Assistanta, wraz z zasobami Lovelace;
 - opcjonalnie: przefiltrowane pliki JSON z katalogu `.storage`;
@@ -27,6 +28,11 @@ Archiwa są również dostępne w `/share/ha-llm-snapshots/`.
 - przy wykryciu problemu: przefiltrowane logi systemowe oraz diagnostyka
   powiązanych integracji i urządzeń;
 - manifest i instrukcja analizy dla odbierającego modelu.
+
+Plik `config-export-report.json` zawiera pełny wykaz znalezionych i
+wyeksportowanych plików, pominiętych katalogów oraz celów dyrektyw `!include`.
+Pozwala sprawdzić, czy np. `packages/sonos_zaplanowany.yaml` był rzeczywiście
+widoczny dla dodatku w chwili tworzenia snapshotu.
 
 Rozszerzona diagnostyka jest domyślnie włączona. Jeżeli pojawi się niedostępna
 encja albo integracja w stanie błędu, eksporter próbuje zebrać dodatkowe dane
@@ -42,6 +48,8 @@ która jest domyślnie wyłączona. Każdy plik musi być poprawnym JSON-em i je
 rekurencyjnie filtrowany przed zapisaniem; surowe pliki `.storage` nie są
 kopiowane. Filtr zawsze usuwa typowe hasła, tokeny, PIN-y, klucze API,
 identyfikatory webhooków i dane logowania zapisane w adresach URL.
+Filtr obejmuje również pola sesji iCloud3 wykryte podczas testu na rzeczywistym
+snapshotcie.
 
 Przed utworzeniem paczki do pełnej analizy otwórz kartę **Konfiguracja** dodatku,
 włącz **Dołącz przefiltrowany katalog .storage**, zapisz ustawienia i uruchom

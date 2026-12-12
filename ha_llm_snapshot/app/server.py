@@ -10,7 +10,10 @@ from typing import Any
 
 from aiohttp import web
 
-from snapshot import SnapshotBuilder, load_options
+from snapshot import SnapshotBuilder, load_options, HomeAssistantWebSocket
+from history_export import forecast_loop
+import os
+from contextlib import suppress
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -157,8 +160,17 @@ async def download_latest(_request: web.Request) -> web.FileResponse:
     )
 
 
+async def archive_context(app):
+    task = asyncio.create_task(forecast_loop(lambda: HomeAssistantWebSocket(os.environ.get("SUPERVISOR_TOKEN", "")), load_options))
+    yield
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+
+
 def create_app() -> web.Application:
     app = web.Application(client_max_size=1024, middlewares=[ingress_only])
+    app.cleanup_ctx.append(archive_context)
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/api/status", status)

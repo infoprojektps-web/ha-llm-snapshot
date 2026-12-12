@@ -1387,7 +1387,7 @@ class SnapshotBuilder:
             json_dump(root / "system.json", safe_system)
             snapshot_info = {
                 "schema_version": 4,
-                "exporter_version": "0.4.1",
+                "exporter_version": "0.4.3",
                 "historical_data": historical,
                 "created_at": timestamp.isoformat(),
                 "privacy_filter": {

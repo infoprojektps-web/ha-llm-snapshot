@@ -52,14 +52,20 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     def test_config_and_translations(self):
         root = Path(__file__).resolve().parents[1] / "ha_llm_snapshot"
         config = yaml.safe_load((root / "config.yaml").read_text())
-        self.assertEqual(config["version"], "0.4.1")
+        self.assertEqual(config["version"], "0.4.2")
         self.assertEqual(config["stage"], "stable")
         self.assertEqual(config["options"]["keep_snapshots"], 1)
         self.assertEqual(config["options"]["history_max_mb"], 200)
         self.assertEqual(config["options"]["history_timeout_minutes"], 20)
         self.assertEqual(config["options"]["history_profile"], "standard")
         self.assertFalse(config["options"]["archive_pv_forecasts"])
-        self.assertEqual(set(config["options"]), set(config["schema"]))
+        schema_names = {key.rstrip("?") for key in config["schema"]}
+        self.assertEqual(set(config["options"]), schema_names)
+        optional = {key[:-1] for key in config["schema"] if key.endswith("?")}
+        self.assertTrue({"history_timeout_minutes", "history_priority_entities"} <= optional)
+        legacy_options = {key: value for key, value in config["options"].items()
+                          if key not in {"history_timeout_minutes", "history_priority_entities"}}
+        self.assertLessEqual(set(config["options"]) - set(legacy_options), optional)
         for language in ("en", "pl"):
             translated = yaml.safe_load((root / f"translations/{language}.yaml").read_text())
             self.assertEqual(set(config["options"]), set(translated["configuration"]))

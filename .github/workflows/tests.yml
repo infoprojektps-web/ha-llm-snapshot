@@ -12,5 +12,9 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - run: python -m pip install aiohttp pyyaml
       - run: python -m compileall -q ha_llm_snapshot/app
       - run: PYTHONPATH=ha_llm_snapshot/app python -m unittest discover -s tests -v
+      - run: |
+          python -c "from pathlib import Path; s=Path('ha_llm_snapshot/app/index.html').read_text(); Path('/tmp/panel.js').write_text(s.split('<script>')[1].split('</script>')[0])"
+          node --check /tmp/panel.js

@@ -1341,7 +1341,11 @@ class SnapshotBuilder:
             )
             json_dump(root / "additional-diagnostics.json", additional_diagnostics)
 
-            historical = await export_history(root, lambda: HomeAssistantWebSocket(self.token, self.websocket_url), collected.get("states", []), self.options, timestamp)
+            try:
+                historical = await export_history(root, lambda: HomeAssistantWebSocket(self.token, self.websocket_url), collected.get("states", []), self.options, timestamp)
+            except Exception as exc:
+                historical = {"profile": self.options.get("history_profile", "standard"), "status": "partial", "error": type(exc).__name__}
+                json_dump(root / "statistics" / "export-error.json", historical)
             if historical.get("status") == "partial":
                 self.warnings.append("Historical export partial; see statistics/coverage-report.json")
 

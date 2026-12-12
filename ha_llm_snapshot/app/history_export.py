@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import gzip
 import logging
 import math
 import re
@@ -18,6 +19,7 @@ FORECAST = re.compile(r"solcast|solar_forecast|forecast_solar", re.I)
 STAT_FIELDS = {"start", "end", "mean", "min", "max", "state", "sum", "change", "last_reset"}
 FORECAST_FIELDS = {"detailedForecast", "detailedHourly", "detailedForecastLow", "detailedForecastHigh", "detailedHourlyLow", "detailedHourlyHigh", "forecast", "forecasts", "estimate", "estimate10", "estimate90", "pv_estimate", "pv_estimate10", "pv_estimate90", "period_start", "period_end", "period", "last_updated", "last_attempt", "forecast_today", "forecast_tomorrow", "estimate_low", "estimate_high", "site", "site_id"}
 FORECAST_FIELDS_LOWER = {k.lower() for k in FORECAST_FIELDS}
+SITE_FIELD = re.compile(r"^(?:(?:estimate(?:10|90)?|detailedforecast|detailedhourly)_)?[0-9a-f]{4}(?:_[0-9a-f]{4}){3}$", re.I)
 
 
 def number(value):
@@ -57,7 +59,7 @@ def clean_forecast(value):
         return [clean_forecast(v) for v in value[:4000]]
     if isinstance(value, dict):
         return {k: clean_forecast(v) for k, v in value.items()
-                if k.lower() in FORECAST_FIELDS_LOWER}
+                if k.lower() in FORECAST_FIELDS_LOWER or SITE_FIELD.fullmatch(k)}
     return None
 
 
@@ -70,6 +72,7 @@ def forecast_observation(states, now):
         attributes = state.get("attributes") or {}
         rows.append({"entity_id": identifier, "observed_at": now.isoformat(),
                      "source_last_updated": clean_forecast(state.get("last_updated")),
+                     "unit": attributes.get("unit_of_measurement") if attributes.get("unit_of_measurement") in ("kWh", "Wh", "kW", "W") else None,
                      "state": clean_forecast(state.get("state")),
                      "attributes": clean_forecast(attributes)})
     return rows
@@ -79,14 +82,16 @@ def save_forecasts(states, now, retention_days=365, directory=ARCHIVE_DIR):
     rows = forecast_observation(states, now)
     directory.mkdir(parents=True, exist_ok=True)
     # First successful observation per UTC hour; atomic replacement, survives restart.
-    path = directory / (now.strftime("%Y%m%dT%HZ") + ".json")
-    if rows and not path.exists():
+    path = directory / (now.strftime("%Y%m%dT%HZ") + ".json.gz")
+    if any(row["state"] is not None or row["attributes"] for row in rows) and not path.exists():
         temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(rows, ensure_ascii=False, allow_nan=False), encoding="utf-8")
+        with gzip.open(temp, "wt", encoding="utf-8") as handle:
+            json.dump(rows, handle, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
         temp.replace(path)
     cutoff = (now - timedelta(days=retention_days)).strftime("%Y%m%dT%HZ")
-    for old in directory.glob("*.json"):
-        if re.fullmatch(r"\d{8}T\d{2}Z", old.stem) and old.stem < cutoff:
+    for old in directory.glob("*.json.gz"):
+        stamp = old.name.removesuffix(".json.gz")
+        if re.fullmatch(r"\d{8}T\d{2}Z", stamp) and stamp < cutoff:
             old.unlink(missing_ok=True)
     return rows
 
@@ -135,9 +140,12 @@ async def export_history(root, client_factory, states, options, now):
     out = root / "statistics"
     out.mkdir(parents=True, exist_ok=True)
     budget = Budget(int(options.get("history_max_mb", 100)) * 1024 * 1024)
+    total_budget = budget.maximum
+    # Keep a share for forecast vintages and recent state changes.
+    budget.maximum = int(total_budget * 0.75)
     state_map = {s.get("entity_id"): s for s in states}
     report = {"profile": profile, "status": "complete", "errors": [], "periods": {},
-              "budget_uncompressed_bytes": budget.maximum, "metadata_discovered": 0}
+              "budget_uncompressed_bytes": total_budget, "metadata_discovered": 0}
     errors = report["errors"]
     deadline = asyncio.get_running_loop().time() + 600
 
@@ -231,10 +239,12 @@ async def export_history(root, client_factory, states, options, now):
                             if info["truncated"]:
                                 break
                             cursor = stop
+            budget.maximum = int(total_budget * 0.85)
             # Numeric sensor states plus automation timestamps, no attributes/free text.
             days = int(options.get("history_state_days", 7))
-            history_ids = sorted(i for i in state_map if isinstance(i, str) and
-                (selected(i) or (profile == "full" and re.fullmatch(r"automation\.[a-z0-9_]+", i) and not PRIVATE.search(i))))
+            history_ids = sorted((i for i in state_map if isinstance(i, str) and
+                (selected(i) or (profile == "full" and re.fullmatch(r"automation\.[a-z0-9_]+", i) and not PRIVATE.search(i)))),
+                key=lambda i: (not FORECAST.search(i), not energy_id(i), i))
             history_out = root / "history"
             history_out.mkdir(exist_ok=True)
             hist = {"requested_days": days, "rows": 0, "truncated": False, "entities": {}}
@@ -243,7 +253,7 @@ async def export_history(root, client_factory, states, options, now):
                 for batch in chunks(history_ids, 4):
                     if hist["truncated"]:
                         break
-                    for day in range(days, 0, -1):
+                    for day in range(1, days + 1):
                         start = now - timedelta(days=day)
                         stop = min(now, start + timedelta(days=1))
                         if asyncio.get_running_loop().time() >= deadline:
@@ -274,6 +284,8 @@ async def export_history(root, client_factory, states, options, now):
                                 for k in ("lu", "lc", "last_updated", "last_changed"):
                                     if k in raw:
                                         row[k] = clean_forecast(raw[k])
+                                if not any(row.get(k) is not None for k in ("lu", "lc", "last_updated", "last_changed")):
+                                    continue
                                 if not budget.write(handle, row):
                                     hist["truncated"] = True
                                     break
@@ -283,21 +295,23 @@ async def export_history(root, client_factory, states, options, now):
                                 break
     except Exception as exc:
         errors.append({"period": "collection", "error": type(exc).__name__})
+    budget.maximum = total_budget
     forecast_dir = root / "forecasts"
     forecast_dir.mkdir(exist_ok=True)
     dump(forecast_dir / "solcast-current.json", forecast_observation(states, now))
     forecast_count = 0
     forecast_truncated = False
     with (forecast_dir / "solcast-archive.jsonl").open("w", encoding="utf-8") as handle:
-        for path in sorted(ARCHIVE_DIR.glob("*.json"), reverse=True):
+        for path in sorted(ARCHIVE_DIR.glob("*.json.gz"), reverse=True):
             try:
-                rows = json.loads(path.read_text(encoding="utf-8"))
+                with gzip.open(path, "rt", encoding="utf-8") as archive_handle:
+                    rows = json.load(archive_handle)
                 for row in rows:
                     if not budget.write(handle, row):
                         forecast_truncated = True
                         break
                     forecast_count += 1
-            except (OSError, ValueError, TypeError):
+            except (OSError, EOFError, ValueError, TypeError):
                 errors.append({"period": "forecast_archive", "error": "invalid archive file"})
             if forecast_truncated:
                 break

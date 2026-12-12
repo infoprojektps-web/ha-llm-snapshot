@@ -23,3 +23,30 @@ configuration:
   keep_snapshots:
     name: Liczba zachowanych snapshotów
     description: Liczba najnowszych archiwów ZIP zachowywanych w katalogu share.
+  history_profile:
+    name: Profil historii
+    description: standard bez historii; energy dla energii; full dla szerszego zakresu danych liczbowych.
+  statistics_hourly_days:
+    name: Statystyki godzinowe (dni)
+    description: Zakres danych dostępnych w Recorderze.
+  statistics_daily_days:
+    name: Statystyki dobowe (dni)
+    description: Zakres agregacji dobowej.
+  statistics_monthly_days:
+    name: Statystyki miesięczne (dni)
+    description: Zakres agregacji miesięcznej.
+  statistics_five_minute_days:
+    name: Statystyki 5-minutowe (dni)
+    description: Zakres ograniczony retencją Recordera.
+  history_state_days:
+    name: Historia stanów (dni)
+    description: Zmiany stanów liczbowych, bez dowolnych tekstów i atrybutów.
+  history_max_mb:
+    name: Limit historii (MB)
+    description: Limit danych JSONL przed kompresją; nie jest to limit całego ZIP.
+  archive_pv_forecasts:
+    name: Archiwizuj prognozy PV
+    description: Zapisuj godzinowe obserwacje prognoz niezależnie od tworzenia snapshotu.
+  forecast_retention_days:
+    name: Retencja prognoz (dni)
+    description: Liczba dni przechowywania obserwacji w dodatku.

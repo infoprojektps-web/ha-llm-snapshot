@@ -1,5 +1,5 @@
 name: "HA LLM Snapshot Exporter"
-version: "0.3.3"
+version: "0.4.0"
 slug: "ha_llm_snapshot"
 description: >-
   Creates a portable, privacy-filtered Home Assistant snapshot for analysis
@@ -33,7 +33,25 @@ options:
   include_diagnostics: true
   redact_locations: false
   keep_snapshots: 3
+  history_profile: standard
+  statistics_hourly_days: 365
+  statistics_daily_days: 1095
+  statistics_monthly_days: 3650
+  statistics_five_minute_days: 7
+  history_state_days: 7
+  history_max_mb: 100
+  archive_pv_forecasts: false
+  forecast_retention_days: 365
 schema:
+  history_profile: list(standard|energy|full)
+  statistics_hourly_days: int(1,730)
+  statistics_daily_days: int(1,3650)
+  statistics_monthly_days: int(1,36500)
+  statistics_five_minute_days: int(1,30)
+  history_state_days: int(1,30)
+  history_max_mb: int(1,200)
+  archive_pv_forecasts: bool
+  forecast_retention_days: int(1,730)
   include_states: bool
   include_services: bool
   include_packages: bool

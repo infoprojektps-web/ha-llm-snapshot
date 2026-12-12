@@ -10,7 +10,10 @@ from typing import Any
 
 from aiohttp import web
 
-from snapshot import SnapshotBuilder, load_options
+from snapshot import SnapshotBuilder, load_options, HomeAssistantWebSocket
+from history_export import forecast_loop
+import os
+from contextlib import suppress
 
 
 APP_DIR = Path(__file__).resolve().parent
@@ -30,6 +33,7 @@ class SnapshotService:
         self.lock = asyncio.Lock()
         self.last_result: dict[str, Any] | None = None
         self.last_error: str | None = None
+        self.task: asyncio.Task | None = None
 
     def archives(self) -> list[Path]:
         if not OUTPUT_DIR.is_dir():
@@ -48,7 +52,7 @@ class SnapshotService:
         archives = self.archives()
         latest = archives[0] if archives else None
         result: dict[str, Any] = {
-            "generating": self.lock.locked(),
+            "generating": self.lock.locked() or (self.task is not None and not self.task.done()),
             "latest": (
                 {
                     "filename": latest.name,
@@ -65,6 +69,20 @@ class SnapshotService:
         if self.last_error:
             result["last_error"] = self.last_error
         return result
+
+    def start(self) -> None:
+        if self.lock.locked() or (self.task is not None and not self.task.done()):
+            raise web.HTTPConflict(text="Snapshot jest już tworzony")
+        self.last_result = None
+        self.last_error = None
+        self.task = asyncio.create_task(self._run())
+
+    async def _run(self) -> None:
+        try:
+            await self.generate()
+        except Exception:
+            # generate logs the exception; status exposes a generic message.
+            pass
 
     async def generate(self) -> dict[str, Any]:
         if self.lock.locked():
@@ -84,7 +102,7 @@ class SnapshotService:
                 return result
             except Exception as exc:
                 LOGGER.exception("Snapshot creation failed")
-                self.last_error = str(exc)
+                self.last_error = "Nie udało się utworzyć snapshotu. Sprawdź dziennik dodatku."
                 raise
 
 
@@ -113,7 +131,14 @@ async def status(_request: web.Request) -> web.Response:
     return web.json_response(SERVICE.status())
 
 
+async def start_generation(_request: web.Request) -> web.Response:
+    SERVICE.start()
+    return web.json_response({"accepted": True}, status=202)
+
+
 async def generate(_request: web.Request) -> web.Response:
+    if SERVICE.task is not None and not SERVICE.task.done():
+        raise web.HTTPConflict(text="Snapshot jest już tworzony")
     try:
         result = await SERVICE.generate()
     except web.HTTPException:
@@ -157,12 +182,26 @@ async def download_latest(_request: web.Request) -> web.FileResponse:
     )
 
 
+async def archive_context(app):
+    task = asyncio.create_task(forecast_loop(lambda: HomeAssistantWebSocket(os.environ.get("SUPERVISOR_TOKEN", "")), load_options))
+    yield
+    task.cancel()
+    with suppress(asyncio.CancelledError):
+        await task
+    if SERVICE.task and not SERVICE.task.done():
+        SERVICE.task.cancel()
+        with suppress(asyncio.CancelledError):
+            await SERVICE.task
+
+
 def create_app() -> web.Application:
     app = web.Application(client_max_size=1024, middlewares=[ingress_only])
+    app.cleanup_ctx.append(archive_context)
     app.router.add_get("/", index)
     app.router.add_get("/health", health)
     app.router.add_get("/api/status", status)
     app.router.add_post("/api/generate", generate)
+    app.router.add_post("/api/start", start_generation)
     app.router.add_get("/api/download/latest", download_latest)
     app.router.add_get("/api/download/{filename}", download)
     return app

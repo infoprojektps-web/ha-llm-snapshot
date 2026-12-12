@@ -140,6 +140,7 @@
           <li>raport kompletności eksportu konfiguracji i dyrektyw <code>!include</code>,</li>
           <li>wszystkie pulpity Lovelace, także zapisane przez edytor graficzny,</li>
           <li>opcjonalnie przefiltrowane pliki JSON z katalogu <code>.storage</code>,</li>
+          <li>opcjonalne statystyki historyczne i archiwum prognoz PV (ustawienia dodatku),</li>
           <li>czytelny raport zdrowia i lista potencjalnie brakujących encji,</li>
           <li>przy wykryciu problemu: przefiltrowane logi, naprawy oraz diagnostyka problematycznych integracji i urządzeń.</li>
         </ul>
@@ -190,16 +191,21 @@
           statusEl.textContent = 'Odczytuję konfigurację Home Assistant i filtruję dane.';
         } else {
           button.textContent = 'Utwórz snapshot';
-          if (data.last_result) showResult(data.last_result);
+          if (data.last_error) {
+            statusEl.className = 'error';
+            statusEl.textContent = data.last_error;
+          } else if (data.last_result) showResult(data.last_result);
           else if (data.latest) {
             download.href = endpoint(data.latest.download_url);
             download.hidden = false;
             statusEl.textContent = `Ostatni plik: ${data.latest.filename} (${formatBytes(data.latest.bytes)}).`;
           } else statusEl.textContent = 'Nie utworzono jeszcze żadnego snapshotu.';
         }
+        if (data.generating) setTimeout(refresh, 2000);
       } catch (_error) {
         statusEl.className = 'error';
         statusEl.textContent = 'Nie można odczytać stanu dodatku.';
+        button.disabled = false;
       }
     }
 
@@ -209,16 +215,14 @@
       download.hidden = true;
       facts.hidden = true;
       statusEl.className = '';
-      statusEl.textContent = 'Odczytuję konfigurację Home Assistant i filtruję dane. To może potrwać kilkadziesiąt sekund.';
+      statusEl.textContent = 'Odczytuję konfigurację Home Assistant i filtruję dane. Eksport historii może potrwać dłużej.';
       try {
-        const response = await fetch(endpoint('api/generate'), { method: 'POST' });
-        const result = await response.json();
-        if (!response.ok || !result.success) throw new Error(result.error || 'Błąd');
-        showResult(result);
+        const response = await fetch(endpoint('api/start'), { method: 'POST' });
+        if (!response.ok && response.status !== 409) throw new Error('Błąd uruchomienia eksportu');
+        await refresh();
       } catch (error) {
         statusEl.className = 'error';
         statusEl.textContent = error.message || 'Nie udało się utworzyć snapshotu.';
-      } finally {
         button.disabled = false;
         button.textContent = 'Utwórz nowy snapshot';
       }

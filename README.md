@@ -382,3 +382,40 @@ MIT License.
 If HA LLM Snapshot Exporter helped you diagnose your Home Assistant installation, consider giving the repository a ⭐.
 
 Bug reports, suggestions and pull requests are welcome.
+
+
+## Historical data (0.4.0)
+
+Enable **history_profile: energy** for energy-related Recorder statistics or
+**full** for broader numeric sensor statistics. **standard** preserves the
+previous export without historical data. These are add-on configuration options.
+Historical data is opt-in because it may reveal household routines even when
+location and presence identifiers are filtered. The filter is heuristic, not
+an anonymization guarantee.
+
+| Option | Default |
+| --- | --- |
+| history_profile | standard |
+| statistics_hourly_days | 365 |
+| statistics_daily_days | 1095 |
+| statistics_monthly_days | 3650 |
+| statistics_five_minute_days | 7 |
+| history_state_days | 7 |
+| history_max_mb | 100 |
+| archive_pv_forecasts | false |
+| forecast_retention_days | 365 |
+
+The history budget limits uncompressed JSONL data (not total ZIP size).
+A ten-minute collection deadline, per-request timeouts and batching limit
+Recorder load. Missing, failed or truncated exports are reported in
+statistics/coverage-report.json. Raw databases are never copied.
+Statistics are exported only when Recorder provides them. Older detailed
+state history may already have been purged. Numeric state history excludes
+free text and attributes. Automation on/off history is not execution history.
+
+Enable archive_pv_forecasts separately to record supported numeric solar
+forecast attributes once per hour in persistent add-on storage, independently
+of snapshot creation. This only records observations while the add-on is
+running; it cannot recreate historical forecast vintages. Review the archive
+before sharing. To stop collection, disable the option; previously recorded
+data remains until retention cleanup or manual deletion from add-on data.

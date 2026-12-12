@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+
+from history_export import export_history
 import hashlib
 import json
 import os
@@ -1339,6 +1341,14 @@ class SnapshotBuilder:
             )
             json_dump(root / "additional-diagnostics.json", additional_diagnostics)
 
+            try:
+                historical = await export_history(root, lambda: HomeAssistantWebSocket(self.token, self.websocket_url), collected.get("states", []), self.options, timestamp)
+            except Exception as exc:
+                historical = {"profile": self.options.get("history_profile", "standard"), "status": "partial", "error": type(exc).__name__}
+                json_dump(root / "statistics" / "export-error.json", historical)
+            if historical.get("status") == "partial":
+                self.warnings.append("Historical export partial; see statistics/coverage-report.json")
+
             state_counts = Counter(
                 "unavailable"
                 if row.get("state") == "unavailable"
@@ -1376,8 +1386,9 @@ class SnapshotBuilder:
             )
             json_dump(root / "system.json", safe_system)
             snapshot_info = {
-                "schema_version": 3,
-                "exporter_version": "0.3.3",
+                "schema_version": 4,
+                "exporter_version": "0.4.0",
+                "historical_data": historical,
                 "created_at": timestamp.isoformat(),
                 "privacy_filter": {
                     "locations_redacted": redact_locations,
@@ -1492,6 +1503,7 @@ present in the supplied files.
    configuration. It is not a raw copy of `.storage`.
 9. Inspect relevant files under `config/` before suggesting changes.
 10. Use `services.json` to validate action names such as `notify.mobile_app_*`.
+11. For historical analysis read `statistics/metadata.json` and `statistics/coverage-report.json` before the JSONL data. Missing rows are not zero. Forecast observations in `forecasts/` preserve their retrieval time.
 
 Report configuration errors, missing references, conflicting writers, unsafe
 failure modes, unavailable entities, duplicated logic, and opportunities to
@@ -1519,6 +1531,15 @@ def load_options(path: Path = Path("/data/options.json")) -> dict[str, Any]:
         "include_diagnostics": True,
         "redact_locations": False,
         "keep_snapshots": 3,
+        "history_profile": "standard",
+        "statistics_hourly_days": 365,
+        "statistics_daily_days": 1095,
+        "statistics_monthly_days": 3650,
+        "statistics_five_minute_days": 7,
+        "history_state_days": 7,
+        "history_max_mb": 100,
+        "archive_pv_forecasts": False,
+        "forecast_retention_days": 365,
     }
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))

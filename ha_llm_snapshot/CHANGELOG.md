@@ -1,3 +1,9 @@
+# 0.4.3
+
+- Fix Home Assistant Supervisor schema: history timeout and priority patterns are valid option keys, not suffixed key names.
+- Keep both settings in the default options and validate them with their proper types.
+- Report the actual exporter version in snapshot metadata.
+
 # 0.4.2
 
 - Fix upgrade compatibility for installations whose saved options predate the new history timeout and priority settings.

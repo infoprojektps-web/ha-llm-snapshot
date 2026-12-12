@@ -86,12 +86,12 @@ an anonymization guarantee.
 | statistics_monthly_days | 3650 |
 | statistics_five_minute_days | 7 |
 | history_state_days | 7 |
-| history_max_mb | 100 |
+| history_max_mb | 200 |
 | archive_pv_forecasts | false |
 | forecast_retention_days | 365 |
 
 The history budget limits uncompressed JSONL data (not total ZIP size).
-A ten-minute collection deadline, per-request timeouts and batching limit
+A configurable collection deadline (20 minutes by default), per-request timeouts and batching limit
 Recorder load. Missing, failed or truncated exports are reported in
 statistics/coverage-report.json. Raw databases are never copied.
 Statistics are exported only when Recorder provides them. Older detailed
@@ -104,3 +104,28 @@ of snapshot creation. This only records observations while the add-on is
 running; it cannot recreate historical forecast vintages. Review the archive
 before sharing. To stop collection, disable the option; previously recorded
 data remains until retention cleanup or manual deletion from add-on data.
+
+
+## 0.4.1: historical export priorities
+
+The default archive retention is one ZIP (including its statistics). Existing
+custom settings are preserved on upgrade. Set keep_snapshots: 1 to apply the
+new default to an existing installation. Old ZIPs are pruned after successful
+generation; the Recorder database and the independent forecast observation
+archive are not deleted.
+
+The history budget defaults to 200 MiB (configurable up to 500 MiB). Separate
+JSONL budgets: hourly 50%, daily 15%, monthly 5%, five-minute 15%, state
+history 10%, forecast archive 5%. Unused shares are not transferred. Metadata
+and the current forecast are outside this JSONL budget. The collection time
+budget defaults to 20 minutes and can be set between 1 and 60 minutes.
+Individual API calls remain limited to 45 seconds. Compression and basic
+snapshot collection are outside the history time budget.
+
+history_priority_entities accepts comma-separated entity IDs or glob patterns
+(default: inverter, Deye, Solcast, Nibe, go-e, solar, PV and battery sensors).
+Priority entities are collected before other energy sensors, followed by
+remaining eligible sensors in full mode. Within each tier recent windows
+are collected first. Sort JSONL records by timestamp when analyzing them.
+The coverage report records per-resolution limits and usage. A partial
+export can still occur; the budgets do not guarantee complete history.

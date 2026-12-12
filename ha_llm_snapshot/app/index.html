@@ -140,6 +140,7 @@
           <li>raport kompletności eksportu konfiguracji i dyrektyw <code>!include</code>,</li>
           <li>wszystkie pulpity Lovelace, także zapisane przez edytor graficzny,</li>
           <li>opcjonalnie przefiltrowane pliki JSON z katalogu <code>.storage</code>,</li>
+          <li>opcjonalne statystyki historyczne i archiwum prognoz PV (ustawienia dodatku),</li>
           <li>czytelny raport zdrowia i lista potencjalnie brakujących encji,</li>
           <li>przy wykryciu problemu: przefiltrowane logi, naprawy oraz diagnostyka problematycznych integracji i urządzeń.</li>
         </ul>
@@ -209,7 +210,7 @@
       download.hidden = true;
       facts.hidden = true;
       statusEl.className = '';
-      statusEl.textContent = 'Odczytuję konfigurację Home Assistant i filtruję dane. To może potrwać kilkadziesiąt sekund.';
+      statusEl.textContent = 'Odczytuję konfigurację Home Assistant i filtruję dane. Eksport historii może potrwać dłużej.';
       try {
         const response = await fetch(endpoint('api/generate'), { method: 'POST' });
         const result = await response.json();

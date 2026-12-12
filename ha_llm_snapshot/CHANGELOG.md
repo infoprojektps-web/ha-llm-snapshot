@@ -1,3 +1,8 @@
+# 0.4.2
+
+- Fix upgrade compatibility for installations whose saved options predate the new history timeout and priority settings.
+- Preserve runtime defaults for missing optional settings; no existing user configuration is overwritten.
+
 # 0.4.1
 
 - Stable add-on stage; default retention one ZIP.

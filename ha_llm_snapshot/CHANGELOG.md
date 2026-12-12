@@ -1,3 +1,9 @@
+# 0.4.0 (draft)
+
+- Optional Recorder statistics and numeric history profiles.
+- Persistent hourly PV forecast observations (opt-in).
+- Coverage reports, request timeouts and bounded JSONL export.
+
 # Changelog
 
 ## 0.3.3

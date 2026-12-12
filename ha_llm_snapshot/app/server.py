@@ -137,6 +137,8 @@ async def start_generation(_request: web.Request) -> web.Response:
 
 
 async def generate(_request: web.Request) -> web.Response:
+    if SERVICE.task is not None and not SERVICE.task.done():
+        raise web.HTTPConflict(text="Snapshot jest już tworzony")
     try:
         result = await SERVICE.generate()
     except web.HTTPException:

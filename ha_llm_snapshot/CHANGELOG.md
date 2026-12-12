@@ -1,3 +1,10 @@
+# 0.4.1
+
+- Stable add-on stage; default retention one ZIP.
+- 200 MiB default history budget, up to 500 MiB; configurable 20-minute collection budget.
+- Independent resolution budgets, configurable entity priorities and recent windows first.
+- Stream file hashing to reduce memory use for larger archives.
+
 # 0.4.0
 
 - Optional Recorder statistics and numeric history profiles.

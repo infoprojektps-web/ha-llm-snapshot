@@ -167,7 +167,7 @@ async def export_history(root, client_factory, states, options, now):
                 # Unit of returned statistics can be the current entity display unit.
                 row["display_unit"] = state_map.get(identifier, {}).get("attributes", {}).get("unit_of_measurement")
                 entries.append(row)
-            entries.sort(key=lambda r: (not energy_id(r["statistic_id"]), r["statistic_id"]))
+            entries.sort(key=lambda r: (not energy_id(r["statistic_id"], state_map.get(r["statistic_id"], {}).get("attributes")), r["statistic_id"]))
             dump(out / "metadata.json", entries)
             ids = [r["statistic_id"] for r in entries]
             end = now.replace(minute=0, second=0, microsecond=0)
@@ -199,7 +199,7 @@ async def export_history(root, client_factory, states, options, now):
                                 result = await call(client, "recorder/statistics_during_period",
                                     start_time=cursor.isoformat(), end_time=stop.isoformat(),
                                     statistic_ids=batch, period=period,
-                                    types=["mean", "min", "max", "state", "sum", "change", "last_reset"])
+                                    types=["mean", "min", "max", "state", "sum", "change"])
                                 if not isinstance(result, dict):
                                     raise ValueError("unexpected statistics response")
                             except Exception as exc:
@@ -217,8 +217,8 @@ async def export_history(root, client_factory, states, options, now):
                                 cov["successful_requests"] += 1
                                 for raw in result.get(identifier, []):
                                     row = {k: v for k, v in raw.items() if k in STAT_FIELDS and
-                                           (v is None or number(v))}
-                                    if "start" not in row:
+                                           (v is None or number(v) or (k in {"start", "end", "last_reset"} and isinstance(v, str) and clean_forecast(v) is not None))}
+                                    if row.get("start") is None:
                                         continue
                                     if not budget.write(handle, {"statistic_id": identifier, **row}):
                                         info["truncated"] = True
@@ -266,7 +266,7 @@ async def export_history(root, client_factory, states, options, now):
                             hist["entities"].setdefault(identifier, 0)
                             for raw in result.get(identifier, []):
                                 value = raw.get("s", raw.get("state"))
-                                if value not in ("unknown", "unavailable", "on", "off"):
+                                if value not in ("unknown", "unavailable") and not (identifier.startswith("automation.") and value in ("on", "off")):
                                     value = clean_forecast(value)
                                     if not number(value):
                                         continue

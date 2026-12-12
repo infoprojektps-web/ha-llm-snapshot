@@ -52,7 +52,11 @@ class ServerTests(unittest.IsolatedAsyncioTestCase):
     def test_config_and_translations(self):
         root = Path(__file__).resolve().parents[1] / "ha_llm_snapshot"
         config = yaml.safe_load((root / "config.yaml").read_text())
-        self.assertEqual(config["version"], "0.4.0")
+        self.assertEqual(config["version"], "0.4.1")
+        self.assertEqual(config["stage"], "stable")
+        self.assertEqual(config["options"]["keep_snapshots"], 1)
+        self.assertEqual(config["options"]["history_max_mb"], 200)
+        self.assertEqual(config["options"]["history_timeout_minutes"], 20)
         self.assertEqual(config["options"]["history_profile"], "standard")
         self.assertFalse(config["options"]["archive_pv_forecasts"])
         self.assertEqual(set(config["options"]), set(config["schema"]))

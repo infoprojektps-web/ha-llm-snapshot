@@ -50,3 +50,9 @@ configuration:
   forecast_retention_days:
     name: Forecast retention (days)
     description: Number of days to retain observations locally.
+  history_timeout_minutes:
+    name: History time limit (minutes)
+    description: Recorder collection time budget, excluding ZIP compression.
+  history_priority_entities:
+    name: Priority entities
+    description: Comma-separated entity IDs or glob patterns. Privacy filtering still applies.

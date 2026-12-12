@@ -23,3 +23,30 @@ configuration:
   keep_snapshots:
     name: Snapshots to retain
     description: Number of newest ZIP archives to keep in the share folder.
+  history_profile:
+    name: History profile
+    description: standard excludes history; energy selects energy sensors; full selects broader numeric data.
+  statistics_hourly_days:
+    name: Hourly statistics (days)
+    description: Recorder data range.
+  statistics_daily_days:
+    name: Daily statistics (days)
+    description: Daily aggregation range.
+  statistics_monthly_days:
+    name: Monthly statistics (days)
+    description: Monthly aggregation range.
+  statistics_five_minute_days:
+    name: Five-minute statistics (days)
+    description: Limited by Recorder retention.
+  history_state_days:
+    name: State history (days)
+    description: Numeric changes without arbitrary text or attributes.
+  history_max_mb:
+    name: History size limit (MB)
+    description: Uncompressed JSONL budget, not the entire ZIP size.
+  archive_pv_forecasts:
+    name: Archive PV forecasts
+    description: Save hourly observations independently of snapshot creation.
+  forecast_retention_days:
+    name: Forecast retention (days)
+    description: Number of days to retain observations locally.

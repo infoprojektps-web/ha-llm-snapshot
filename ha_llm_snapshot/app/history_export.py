@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import gzip
+from fnmatch import fnmatchcase
 import logging
 import math
 import re
@@ -15,6 +16,7 @@ ARCHIVE_DIR = Path("/data/forecast_archive")
 SAFE_ID = re.compile(r"^(?:sensor\.[a-z0-9_]+|[a-z0-9_]+:[a-z0-9_]+)$")
 PRIVATE = re.compile(r"presence|occupancy|motion|location|latitude|longitude|gps|person|tracker|distance|ssid|bssid|phone|password|token|secret|camera|alarm|lock|bedroom|bluetooth", re.I)
 ENERGY = re.compile(r"energy|power|voltage|current|battery|solar|solcast|forecast|inverter|deye|nibe|heat_pump|goe|charge|consumption|production|grid|pv|temperature|humidity|irradiance|weather|electric|gas|water|soc|kwh", re.I)
+DEFAULT_PRIORITY = "sensor.*inverter*,sensor.*deye*,sensor.*solcast*,sensor.*nibe*,sensor.*goe*,sensor.*solar*,sensor.*pv*,sensor.*battery*"
 FORECAST = re.compile(r"solcast|solar_forecast|forecast_solar", re.I)
 STAT_FIELDS = {"start", "end", "mean", "min", "max", "state", "sum", "change", "last_reset"}
 FORECAST_FIELDS = {"detailedForecast", "detailedHourly", "detailedForecastLow", "detailedForecastHigh", "detailedHourlyLow", "detailedHourlyHigh", "forecast", "forecasts", "estimate", "estimate10", "estimate90", "pv_estimate", "pv_estimate10", "pv_estimate90", "period_start", "period_end", "period", "last_updated", "last_attempt", "forecast_today", "forecast_tomorrow", "estimate_low", "estimate_high", "site", "site_id"}
@@ -36,6 +38,31 @@ def energy_id(identifier, attributes=None):
         "energy", "power", "voltage", "current", "battery", "temperature",
         "humidity", "irradiance", "power_factor", "frequency", "gas", "water",
     })
+
+
+def priority_rank(identifier, attributes, patterns):
+    if any(fnmatchcase(identifier, pattern) for pattern in patterns):
+        return 0
+    return 1 if energy_id(identifier, attributes) else 2
+
+
+def statistics_windows(start, end, period, batch_days):
+    if period in ("month", "day"):
+        yield start, end
+        return
+    stop = end
+    while stop > start:
+        cursor = max(start, stop - timedelta(days=batch_days))
+        yield cursor, stop
+        stop = cursor
+
+
+def statistics_requests(groups, start, end, period, batch_days):
+    # Within each priority tier, give every batch the newest window first.
+    for group in groups:
+        for cursor, stop in statistics_windows(start, end, period, batch_days):
+            for batch in chunks(group, 8):
+                yield batch, cursor, stop
 
 
 def chunks(items, size):
@@ -139,18 +166,25 @@ async def export_history(root, client_factory, states, options, now):
         return {"profile": profile, "status": "disabled"}
     out = root / "statistics"
     out.mkdir(parents=True, exist_ok=True)
-    budget = Budget(int(options.get("history_max_mb", 100)) * 1024 * 1024)
-    total_budget = budget.maximum
-    # Keep a share for forecast vintages and recent state changes.
-    budget.maximum = int(total_budget * 0.75)
+    total_budget = int(options.get("history_max_mb", 200)) * 1024 * 1024
+    budgets = {name: Budget(total_budget * share // 100) for name, share in {
+        "hourly": 50, "daily": 15, "monthly": 5, "five-minute": 15,
+        "states": 10, "forecasts": 5,
+    }.items()}
+    patterns = [p.strip() for p in options.get("history_priority_entities", DEFAULT_PRIORITY).split(",") if p.strip()]
+    def rank(identifier):
+        return priority_rank(identifier, state_map.get(identifier, {}).get("attributes"), patterns)
     state_map = {s.get("entity_id"): s for s in states}
     report = {"profile": profile, "status": "complete", "errors": [], "periods": {},
-              "budget_uncompressed_bytes": total_budget, "metadata_discovered": 0}
+              "budget_uncompressed_bytes": total_budget, "metadata_discovered": 0,
+              "priority_patterns": patterns, "budgets": {} }
     errors = report["errors"]
-    deadline = asyncio.get_running_loop().time() + 600
+    max_seconds = int(options.get("history_timeout_minutes", 20)) * 60
+    deadline = asyncio.get_running_loop().time() + max_seconds
+    phase_deadline = deadline
 
     async def call(client, command, **kwargs):
-        remaining = deadline - asyncio.get_running_loop().time()
+        remaining = min(deadline, phase_deadline) - asyncio.get_running_loop().time()
         if remaining <= 0:
             raise TimeoutError("export time limit")
         return await asyncio.wait_for(client.call(command, **kwargs), min(45, remaining))
@@ -175,17 +209,20 @@ async def export_history(root, client_factory, states, options, now):
                 # Unit of returned statistics can be the current entity display unit.
                 row["display_unit"] = state_map.get(identifier, {}).get("attributes", {}).get("unit_of_measurement")
                 entries.append(row)
-            entries.sort(key=lambda r: (not energy_id(r["statistic_id"], state_map.get(r["statistic_id"], {}).get("attributes")), r["statistic_id"]))
+            entries.sort(key=lambda r: (rank(r["statistic_id"]), r["statistic_id"]))
             dump(out / "metadata.json", entries)
             ids = [r["statistic_id"] for r in entries]
             end = now.replace(minute=0, second=0, microsecond=0)
+            groups = [[i for i in ids if rank(i) == tier] for tier in range(3)]
             periods = [
-                ("month", "monthly", int(options.get("statistics_monthly_days", 3650)), 366),
-                ("day", "daily", int(options.get("statistics_daily_days", 1095)), 366),
-                ("hour", "hourly", int(options.get("statistics_hourly_days", 365)), 31),
-                ("5minute", "five-minute", int(options.get("statistics_five_minute_days", 7)), 1),
+                ("hour", "hourly", int(options.get("statistics_hourly_days", 365)), 31, 45),
+                ("day", "daily", int(options.get("statistics_daily_days", 1095)), 366, 15),
+                ("month", "monthly", int(options.get("statistics_monthly_days", 3650)), 366, 5),
+                ("5minute", "five-minute", int(options.get("statistics_five_minute_days", 7)), 1, 15),
             ]
-            for period, name, days, batch_days in periods:
+            for period, name, days, batch_days, time_share in periods:
+                budget = budgets[name]
+                phase_deadline = min(deadline, asyncio.get_running_loop().time() + max_seconds * time_share / 100)
                 coverage = {i: {"rows": 0, "first": None, "last": None, "successful_requests": 0, "failed_requests": 0} for i in ids}
                 # Keep month/day requests as a single interval per batch to avoid
                 # splitting local calendar buckets and duplicating partial sums.
@@ -194,57 +231,56 @@ async def export_history(root, client_factory, states, options, now):
                         "coverage": coverage, "truncated": False}
                 report["periods"][name] = info
                 with (out / (name + ".jsonl")).open("w", encoding="utf-8") as handle:
-                    for batch in chunks(ids, 8):
+                    for batch, cursor, stop in statistics_requests(groups, start, end, period, batch_days):
                         if info["truncated"]:
                             break
-                        cursor = start
-                        while cursor < end:
-                            if asyncio.get_running_loop().time() >= deadline:
+                        if asyncio.get_running_loop().time() >= phase_deadline:
+                            info["truncated"] = True
+                            info["limit"] = "time"
+                            break
+                        try:
+                            result = await call(client, "recorder/statistics_during_period",
+                                start_time=cursor.isoformat(), end_time=stop.isoformat(),
+                                statistic_ids=batch, period=period,
+                                types=["mean", "min", "max", "state", "sum", "change"])
+                            if not isinstance(result, dict):
+                                raise ValueError("unexpected statistics response")
+                        except Exception as exc:
+                            errors.append({"period": name, "start": cursor.isoformat(), "ids": batch, "error": type(exc).__name__})
+                            for i in batch:
+                                coverage[i]["failed_requests"] += 1
+                            if isinstance(exc, (TimeoutError, ConnectionError)):
                                 info["truncated"] = True
+                                info["limit"] = "request"
                                 break
-                            stop = end if period in ("month", "day") else min(end, cursor + timedelta(days=batch_days))
-                            try:
-                                result = await call(client, "recorder/statistics_during_period",
-                                    start_time=cursor.isoformat(), end_time=stop.isoformat(),
-                                    statistic_ids=batch, period=period,
-                                    types=["mean", "min", "max", "state", "sum", "change"])
-                                if not isinstance(result, dict):
-                                    raise ValueError("unexpected statistics response")
-                            except Exception as exc:
-                                errors.append({"period": name, "start": cursor.isoformat(), "ids": batch, "error": type(exc).__name__})
-                                for i in batch:
-                                    coverage[i]["failed_requests"] += 1
-                                # Stop this period on transport/time failures; avoid hammering Core.
-                                if isinstance(exc, (TimeoutError, ConnectionError)):
+                            continue
+                        for identifier in batch:
+                            cov = coverage[identifier]
+                            cov["successful_requests"] += 1
+                            rows = result.get(identifier, [])
+                            # Core returns rows in chronological order; keep the latest first
+                            # when a size cap is reached mid-response.
+                            for raw in reversed(rows):
+                                row = {k: v for k, v in raw.items() if k in STAT_FIELDS and
+                                       (v is None or number(v) or (k in {"start", "end", "last_reset"} and isinstance(v, str) and clean_forecast(v) is not None))}
+                                if row.get("start") is None:
+                                    continue
+                                if not budget.write(handle, {"statistic_id": identifier, **row}):
                                     info["truncated"] = True
+                                    info["limit"] = "bytes"
                                     break
-                                cursor = stop
-                                continue
-                            for identifier in batch:
-                                cov = coverage[identifier]
-                                cov["successful_requests"] += 1
-                                for raw in result.get(identifier, []):
-                                    row = {k: v for k, v in raw.items() if k in STAT_FIELDS and
-                                           (v is None or number(v) or (k in {"start", "end", "last_reset"} and isinstance(v, str) and clean_forecast(v) is not None))}
-                                    if row.get("start") is None:
-                                        continue
-                                    if not budget.write(handle, {"statistic_id": identifier, **row}):
-                                        info["truncated"] = True
-                                        break
-                                    cov["rows"] += 1
-                                    cov["first"] = row["start"] if cov["first"] is None else min(cov["first"], row["start"])
-                                    cov["last"] = row["start"] if cov["last"] is None else max(cov["last"], row["start"])
-                                if info["truncated"]:
-                                    break
+                                cov["rows"] += 1
+                                cov["first"] = row["start"] if cov["first"] is None else min(cov["first"], row["start"])
+                                cov["last"] = row["start"] if cov["last"] is None else max(cov["last"], row["start"])
                             if info["truncated"]:
                                 break
-                            cursor = stop
-            budget.maximum = int(total_budget * 0.85)
+            budget = budgets["states"]
+            phase_deadline = deadline
             # Numeric sensor states plus automation timestamps, no attributes/free text.
             days = int(options.get("history_state_days", 7))
             history_ids = sorted((i for i in state_map if isinstance(i, str) and
                 (selected(i) or (profile == "full" and re.fullmatch(r"automation\.[a-z0-9_]+", i) and not PRIVATE.search(i)))),
-                key=lambda i: (not FORECAST.search(i), not energy_id(i), i))
+                key=lambda i: (rank(i), not FORECAST.search(i), i))
             history_out = root / "history"
             history_out.mkdir(exist_ok=True)
             hist = {"requested_days": days, "rows": 0, "truncated": False, "entities": {}}
@@ -295,7 +331,7 @@ async def export_history(root, client_factory, states, options, now):
                                 break
     except Exception as exc:
         errors.append({"period": "collection", "error": type(exc).__name__})
-    budget.maximum = total_budget
+    budget = budgets["forecasts"]
     forecast_dir = root / "forecasts"
     forecast_dir.mkdir(exist_ok=True)
     dump(forecast_dir / "solcast-current.json", forecast_observation(states, now))
@@ -318,7 +354,8 @@ async def export_history(root, client_factory, states, options, now):
     report["forecast_archive"] = {"observations": forecast_count, "truncated": forecast_truncated,
         "enabled": bool(options.get("archive_pv_forecasts", False)),
         "note": "Observations begin when archive is enabled; no reconstruction of past forecast vintages."}
-    report["data_bytes"] = budget.used
+    report["budgets"] = {name: {"limit_bytes": b.maximum, "used_bytes": b.used} for name, b in budgets.items()}
+    report["data_bytes"] = sum(b.used for b in budgets.values())
     if errors or forecast_truncated or any(p["truncated"] for p in report["periods"].values()) or report.get("state_history", {}).get("truncated"):
         report["status"] = "partial"
     dump(out / "coverage-report.json", report)
@@ -326,10 +363,10 @@ async def export_history(root, client_factory, states, options, now):
         "# Historical data\n\nRead metadata.json and coverage-report.json first. "
         "Recorder timestamps are preserved as returned (normally Unix milliseconds for statistics, seconds for compact history). "
         "Daily/monthly buckets use Home Assistant's calendar timezone. "
-        "Missing rows are not zero; changes may span gaps; inspect timestamps and sums. "
+        "Missing rows are not zero; changes may span gaps; sort rows by timestamp before analysis. "
         "Forecast observations are timestamped retrievals, not necessarily fresh provider forecasts. "
         "Numeric history excludes private identifiers heuristically and all free text. "
         "Automation on/off history does not prove execution. No raw database is copied.\n",
         encoding="utf-8")
-    return {"profile": profile, "status": report["status"], "bytes": budget.used,
+    return {"profile": profile, "status": report["status"], "bytes": report["data_bytes"],
             "forecast_observations": forecast_count, "errors": len(errors)}

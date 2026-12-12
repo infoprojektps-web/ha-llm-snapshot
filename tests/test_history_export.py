@@ -63,6 +63,20 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(json.load(handle)[0]["state"], 2.53)
             h.save_forecasts([PV], NOW + timedelta(days=2), 1, directory)
             self.assertEqual(len(list(directory.glob("*.json.gz"))), 1)
+    def test_priority_and_newest_windows(self):
+        patterns = ["sensor.*inverter*", "sensor.custom"]
+        self.assertEqual(h.priority_rank("sensor.inverter_total_production", {}, patterns), 0)
+        self.assertEqual(h.priority_rank("sensor.custom", {}, patterns), 0)
+        self.assertEqual(h.priority_rank("sensor.temperature", {}, patterns), 1)
+        self.assertEqual(h.priority_rank("sensor.other", {}, patterns), 2)
+        start = NOW - timedelta(days=3)
+        groups = [[f"sensor.priority_{i}" for i in range(10)], ["sensor.other"]]
+        requests = list(h.statistics_requests(groups, start, NOW, "hour", 1))
+        self.assertEqual(requests[0][1:], (NOW - timedelta(days=1), NOW))
+        self.assertEqual(requests[1][1:], requests[0][1:])
+        self.assertEqual(requests[2][1:], (NOW - timedelta(days=2), NOW - timedelta(days=1)))
+        self.assertEqual(requests[-1][0], ["sensor.other"])
+
     def test_budget(self):
         f = io.StringIO()
         b = h.Budget(12)
@@ -85,6 +99,10 @@ class HistoryTests(unittest.IsolatedAsyncioTestCase):
             with patch.object(h, "ARCHIVE_DIR", root / "archive"):
                 result = await h.export_history(root, lambda: fake, [PV], options, NOW)
             self.assertEqual(result["status"], "complete")
+            report = json.loads((root / "statistics/coverage-report.json").read_text())
+            self.assertEqual(sum(b["limit_bytes"] for b in report["budgets"].values()), report["budget_uncompressed_bytes"])
+            self.assertEqual(sum(b["used_bytes"] for b in report["budgets"].values()), result["bytes"])
+            self.assertEqual(list(report["periods"])[0], "hourly")
             meta = json.loads((root / "statistics/metadata.json").read_text())
             self.assertEqual([m["statistic_id"] for m in meta], ["sensor.inverter_total_production"])
             for name in ("hourly", "daily", "monthly", "five-minute"):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 
-from history_export import export_history
+from history_export import export_history, DEFAULT_PRIORITY
 import hashlib
 import json
 import os
@@ -1347,7 +1347,7 @@ class SnapshotBuilder:
                 historical = {"profile": self.options.get("history_profile", "standard"), "status": "partial", "error": type(exc).__name__}
                 json_dump(root / "statistics" / "export-error.json", historical)
             if historical.get("status") == "partial":
-                self.warnings.append("Historical export partial; see statistics/coverage-report.json")
+                self.warnings.append("Historical export partial; see statistics/coverage-report.json or statistics/export-error.json")
 
             state_counts = Counter(
                 "unavailable"
@@ -1387,7 +1387,7 @@ class SnapshotBuilder:
             json_dump(root / "system.json", safe_system)
             snapshot_info = {
                 "schema_version": 4,
-                "exporter_version": "0.4.0",
+                "exporter_version": "0.4.1",
                 "historical_data": historical,
                 "created_at": timestamp.isoformat(),
                 "privacy_filter": {
@@ -1440,11 +1440,15 @@ class SnapshotBuilder:
             manifest: dict[str, Any] = {"files": []}
             for path in sorted(root.rglob("*")):
                 if path.is_file():
+                    digest = hashlib.sha256()
+                    with path.open("rb") as handle:
+                        for block in iter(lambda: handle.read(1024 * 1024), b""):
+                            digest.update(block)
                     manifest["files"].append(
                         {
                             "path": path.relative_to(root).as_posix(),
                             "bytes": path.stat().st_size,
-                            "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                            "sha256": digest.hexdigest(),
                         }
                     )
             json_dump(root / "manifest.json", manifest)
@@ -1466,7 +1470,7 @@ class SnapshotBuilder:
         }
 
     def _apply_retention(self) -> None:
-        keep = max(1, min(20, int(self.options.get("keep_snapshots", 3))))
+        keep = max(1, min(20, int(self.options.get("keep_snapshots", 1))))
         archives = sorted(
             self.share_root.glob("ha-llm-snapshot-*.zip"),
             key=lambda path: path.stat().st_mtime,
@@ -1530,14 +1534,16 @@ def load_options(path: Path = Path("/data/options.json")) -> dict[str, Any]:
         "include_storage": False,
         "include_diagnostics": True,
         "redact_locations": False,
-        "keep_snapshots": 3,
+        "keep_snapshots": 1,
         "history_profile": "standard",
         "statistics_hourly_days": 365,
         "statistics_daily_days": 1095,
         "statistics_monthly_days": 3650,
         "statistics_five_minute_days": 7,
         "history_state_days": 7,
-        "history_max_mb": 100,
+        "history_max_mb": 200,
+        "history_timeout_minutes": 20,
+        "history_priority_entities": DEFAULT_PRIORITY,
         "archive_pv_forecasts": False,
         "forecast_retention_days": 365,
     }

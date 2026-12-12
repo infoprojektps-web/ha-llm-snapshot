@@ -1,5 +1,5 @@
 name: "HA LLM Snapshot Exporter"
-version: "0.4.0"
+version: "0.4.1"
 slug: "ha_llm_snapshot"
 description: >-
   Creates a portable, privacy-filtered Home Assistant snapshot for analysis
@@ -11,7 +11,7 @@ arch:
 startup: application
 boot: auto
 init: false
-stage: experimental
+stage: stable
 ingress: true
 ingress_port: 8099
 panel_icon: mdi:archive-arrow-down
@@ -32,14 +32,16 @@ options:
   include_storage: false
   include_diagnostics: true
   redact_locations: false
-  keep_snapshots: 3
+  keep_snapshots: 1
   history_profile: standard
   statistics_hourly_days: 365
   statistics_daily_days: 1095
   statistics_monthly_days: 3650
   statistics_five_minute_days: 7
   history_state_days: 7
-  history_max_mb: 100
+  history_max_mb: 200
+  history_timeout_minutes: 20
+  history_priority_entities: 'sensor.*inverter*,sensor.*deye*,sensor.*solcast*,sensor.*nibe*,sensor.*goe*,sensor.*solar*,sensor.*pv*,sensor.*battery*'
   archive_pv_forecasts: false
   forecast_retention_days: 365
 schema:
@@ -49,7 +51,9 @@ schema:
   statistics_monthly_days: int(1,36500)
   statistics_five_minute_days: int(1,30)
   history_state_days: int(1,30)
-  history_max_mb: int(1,200)
+  history_max_mb: int(1,500)
+  history_timeout_minutes: int(1,60)
+  history_priority_entities: str
   archive_pv_forecasts: bool
   forecast_retention_days: int(1,730)
   include_states: bool

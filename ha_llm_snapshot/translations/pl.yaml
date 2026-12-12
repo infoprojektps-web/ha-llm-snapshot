@@ -50,3 +50,9 @@ configuration:
   forecast_retention_days:
     name: Retencja prognoz (dni)
     description: Liczba dni przechowywania obserwacji w dodatku.
+  history_timeout_minutes:
+    name: Limit czasu historii (minuty)
+    description: Budżet czasu pobierania danych z Recordera, bez kompresji ZIP.
+  history_priority_entities:
+    name: Priorytetowe encje
+    description: Lista identyfikatorów lub wzorców z gwiazdką oddzielonych przecinkami. Filtr prywatności pozostaje aktywny.
